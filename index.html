@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DirectShare – P2P file transfer</title>
+<style>
+  :root{--bg:#0f1117;--card:#181b24;--line:#2a2f3d;--txt:#e8eaf0;--mut:#8b91a3;--acc:#5b8cff;--ok:#3ecf8e;--err:#ff6b6b}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--txt);font:16px/1.5 system-ui,sans-serif;padding:16px}
+  .card{width:100%;max-width:520px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px}
+  h1{margin:0 0 4px;font-size:22px} p.sub{margin:0 0 20px;color:var(--mut);font-size:14px}
+  .drop{border:2px dashed var(--line);border-radius:12px;padding:36px 16px;text-align:center;cursor:pointer;color:var(--mut);transition:.15s}
+  .drop.over,.drop:hover{border-color:var(--acc);color:var(--txt)}
+  .row{display:flex;gap:8px;margin-top:14px}
+  input[type=text]{flex:1;background:#0f1117;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:10px;font-size:14px;min-width:0}
+  button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:14px;cursor:pointer;font-weight:600}
+  button:disabled{opacity:.5;cursor:default}
+  .file{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
+  .file span.n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+  .file small{color:var(--mut)}
+  .bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:6px}
+  .bar i{display:block;height:100%;width:0;background:var(--acc)}
+  .status{margin-top:14px;font-size:13px;color:var(--mut)} .ok{color:var(--ok)} .err{color:var(--err)}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>DirectShare</h1>
+  <p class="sub">Files go straight from device to device. Nothing is uploaded or stored.</p>
+
+  <!-- SENDER -->
+  <div id="sender">
+    <div class="drop" id="drop">Click or drop files here</div>
+    <input type="file" id="picker" multiple hidden>
+    <div id="shareBox" class="hidden">
+      <div class="row"><input type="text" id="link" readonly><button id="copy">Copy</button></div>
+      <div class="status">Keep this tab open. The link works only while you're online.</div>
+      <div id="sendList"></div>
+    </div>
+  </div>
+
+  <!-- RECEIVER -->
+  <div id="receiver" class="hidden"><div id="recvList"></div></div>
+
+  <div class="status" id="status"></div>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const CHUNK = 64 * 1024, HIGH = 4 * 1024 * 1024;
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => { const u=['B','KB','MB','GB','TB']; let i=0; while(n>=1024&&i<4){n/=1024;i++} return n.toFixed(i?1:0)+' '+u[i]; };
+const setStatus = (t, c='') => { $('status').textContent = t; $('status').className = 'status ' + c; };
+
+// Add a TURN server here if some networks fail to connect, e.g.
+// { urls: 'turn:your.turn.server:3478', username: 'user', credential: 'pass' }
+const PEER_OPTS = { config: { iceServers: [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' }
+] } };
+
+// Share link looks like  https://you.github.io/repo/#k3j9x2ab  (hash works on GitHub Pages)
+const roomFromUrl = () => location.hash.slice(1);
+
+if (typeof Peer === 'undefined') setStatus('Could not load PeerJS. Check your internet connection.', 'err');
+else if (roomFromUrl()) initReceiver(roomFromUrl());
+else initSender();
+
+/* ===================== SENDER ===================== */
+function initSender() {
+  const files = [];
+  const conns = new Set();
+  let peer = null;
+
+  $('drop').onclick = () => $('picker').click();
+  $('drop').ondragover = (e) => { e.preventDefault(); $('drop').classList.add('over'); };
+  $('drop').ondragleave = () => $('drop').classList.remove('over');
+  $('drop').ondrop = (e) => { e.preventDefault(); $('drop').classList.remove('over'); add(e.dataTransfer.files); };
+  $('picker').onchange = (e) => { add(e.target.files); e.target.value = ''; };
+  $('copy').onclick = () => {
+    navigator.clipboard.writeText($('link').value);
+    $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy', 1500);
+  };
+
+  function add(list) {
+    for (const f of list) files.push(f);
+    renderList();
+    if (!peer) startPeer(); else broadcastList();
+  }
+  function renderList() {
+    $('sendList').innerHTML = '';
+    files.forEach((f) => {
+      const d = document.createElement('div'); d.className = 'file';
+      const n = document.createElement('span'); n.className = 'n'; n.textContent = f.name;
+      const s = document.createElement('small'); s.textContent = fmt(f.size);
+      d.append(n, s); $('sendList').append(d);
+    });
+  }
+  const fileList = () => ({ t: 'list', files: files.map((f, i) => ({ i, name: f.name, size: f.size })) });
+  const broadcastList = () => conns.forEach((c) => c.open && c.send(fileList()));
+
+  function startPeer() {
+    const a = new Uint8Array(8); crypto.getRandomValues(a);
+    const id = 'ds' + [...a].map((b) => (b % 36).toString(36)).join('');
+    setStatus('Creating link…');
+    peer = new Peer(id, PEER_OPTS);
+    peer.on('open', () => {
+      $('link').value = location.origin + location.pathname + '#' + id;
+      $('shareBox').classList.remove('hidden');
+      setStatus('Waiting for receiver…');
+    });
+    peer.on('connection', (conn) => {
+      conns.add(conn);
+      conn.on('open', () => { setStatus('Receiver connected.', 'ok'); conn.send(fileList()); });
+      conn.on('data', (m) => { if (m && m.t === 'get') sendFile(conn, files[m.i], m.i); });
+      conn.on('close', () => { conns.delete(conn); setStatus('Receiver left. Waiting for receiver…'); });
+    });
+    peer.on('disconnected', () => { setStatus('Lost signaling server, reconnecting…', 'err'); peer.reconnect(); });
+    peer.on('error', (e) => setStatus('Error: ' + e.type, 'err'));
+  }
+
+  async function sendFile(conn, f, i) {
+    if (!f) return;
+    const dc = conn.dataChannel;
+    dc.bufferedAmountLowThreshold = HIGH / 2;
+    conn.send({ t: 'start', i, name: f.name, size: f.size });
+    for (let off = 0; off < f.size; off += CHUNK) {
+      if (!conn.open) return;
+      if (dc.bufferedAmount > HIGH) await new Promise((r) => dc.addEventListener('bufferedamountlow', r, { once: true }));
+      conn.send(await f.slice(off, off + CHUNK).arrayBuffer());
+    }
+    conn.send({ t: 'end', i });
+  }
+}
+
+/* ===================== RECEIVER ===================== */
+function initReceiver(room) {
+  $('sender').classList.add('hidden');
+  $('receiver').classList.remove('hidden');
+  setStatus('Connecting to sender…');
+
+  let cur = null; // {name,size,got,writer,parts,bar,label,btn}
+  const peer = new Peer(PEER_OPTS);
+  let conn = null;
+
+  peer.on('open', () => {
+    conn = peer.connect(room, { reliable: true });
+    const timer = setTimeout(() => {
+      if (!conn.open) setStatus('Could not reach sender. The link may be expired, or the sender is offline.', 'err');
+    }, 15000);
+    conn.on('open', () => { clearTimeout(timer); setStatus('Connected directly to sender.', 'ok'); });
+    conn.on('data', onData);
+    conn.on('close', () => setStatus('Sender disconnected.', 'err'));
+  });
+  peer.on('error', (e) => setStatus(e.type === 'peer-unavailable'
+    ? 'Link expired or sender is offline.' : 'Error: ' + e.type, 'err'));
+
+  async function onData(d) {
+    if (d instanceof ArrayBuffer || ArrayBuffer.isView(d)) {
+      if (!cur) return;
+      const buf = d instanceof ArrayBuffer ? d : d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength);
+      cur.got += buf.byteLength;
+      if (cur.writer) cur.writer.write(buf); else cur.parts.push(buf);
+      cur.bar.style.width = Math.min(100, (cur.got / cur.size) * 100) + '%';
+      cur.label.textContent = fmt(cur.got) + ' / ' + fmt(cur.size);
+      return;
+    }
+    if (d.t === 'list') return renderList(d.files);
+    if (d.t === 'end') return finish();
+  }
+
+  async function finish() {
+    if (!cur) return;
+    if (cur.writer) await cur.writer.close();
+    else {
+      const url = URL.createObjectURL(new Blob(cur.parts));
+      const a = document.createElement('a'); a.href = url; a.download = cur.name; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    cur.btn.textContent = 'Done'; cur.label.textContent = fmt(cur.size) + ' – saved';
+    cur.bar.style.background = 'var(--ok)';
+    cur = null;
+  }
+
+  function renderList(list) {
+    $('recvList').innerHTML = '';
+    list.forEach((f) => {
+      const d = document.createElement('div'); d.className = 'file'; d.style.flexWrap = 'wrap';
+      const n = document.createElement('span'); n.className = 'n'; n.textContent = f.name;
+      const s = document.createElement('small'); s.textContent = fmt(f.size);
+      const b = document.createElement('button'); b.textContent = 'Download';
+      const bar = document.createElement('div'); bar.className = 'bar'; bar.style.flexBasis = '100%';
+      const fill = document.createElement('i'); bar.append(fill);
+      d.append(n, s, b, bar);
+      b.onclick = async () => {
+        if (cur) return setStatus('Wait for the current download to finish.', 'err');
+        let writer = null;
+        if (window.showSaveFilePicker) { // streams straight to disk (Chrome/Edge), handles huge files
+          try { writer = await (await showSaveFilePicker({ suggestedName: f.name })).createWritable(); }
+          catch { return; }
+        }
+        cur = { name: f.name, size: f.size, got: 0, writer, parts: [], bar: fill, label: s, btn: b };
+        b.disabled = true; b.textContent = 'Receiving…';
+        conn.send({ t: 'get', i: f.i });
+      };
+      $('recvList').append(d);
+    });
+  }
+}
+</script>
+</body>
+</html>
