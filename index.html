@@ -13,6 +13,9 @@
   .drop{border:2px dashed var(--line);border-radius:12px;padding:28px 16px;text-align:center;color:var(--mut);transition:.15s}
   .drop.over{border-color:var(--acc);color:var(--txt)}
   .btns{display:flex;gap:8px;justify-content:center;margin-top:14px;flex-wrap:wrap}
+  .btns.left{justify-content:flex-start;margin-top:10px}
+  .chip{border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--txt);text-decoration:none;cursor:pointer}
+  .chip:hover{border-color:var(--acc)}
   .row{display:flex;gap:8px;margin-top:10px}
   input[type=text]{flex:1;background:#0f1117;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:10px;font-size:14px;min-width:0}
   button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:14px;cursor:pointer;font-weight:600}
@@ -59,6 +62,16 @@
         <div class="shareR">
           <div class="code" id="codeBig"></div>
           <div class="row"><input type="text" id="link" readonly><button id="copy">Copy</button></div>
+          <div class="btns left">
+            <button id="shareLink">Share link</button>
+            <button class="sec" id="shareQr">Share QR</button>
+          </div>
+          <div class="btns left hidden" id="shareMenu">
+            <a class="chip" id="shWa" target="_blank" rel="noopener">WhatsApp</a>
+            <a class="chip" id="shTg" target="_blank" rel="noopener">Telegram</a>
+            <a class="chip" id="shMail">Email</a>
+            <a class="chip" id="shSms">SMS</a>
+          </div>
           <div class="hint">Scan the QR code, open the link, or type the code on this site. Keep this tab open until the download finishes.</div>
         </div>
       </div>
@@ -178,6 +191,33 @@ function initSender() {
     navigator.clipboard.writeText($('link').value);
     $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy', 1500);
   };
+  /* ---- share link / QR with the receiver ---- */
+  const shareText = () => 'Get my files with DirectShare (code: ' + $('codeBig').textContent + ')';
+  const qrFile = () => new Promise((res) => $('qr').toBlob((b) => res(b && new File([b], 'directshare-qr.png', { type: 'image/png' })), 'image/png'));
+  function fillShareMenu() {
+    const u = encodeURIComponent($('link').value), t = encodeURIComponent(shareText());
+    $('shWa').href = 'https://wa.me/?text=' + t + '%20' + u;
+    $('shTg').href = 'https://t.me/share/url?url=' + u + '&text=' + t;
+    $('shMail').href = 'mailto:?subject=' + encodeURIComponent('Files for you') + '&body=' + t + '%0A' + u;
+    $('shSms').href = 'sms:?&body=' + t + '%20' + u;
+  }
+  $('shareLink').onclick = async () => {
+    fillShareMenu();
+    if (navigator.share) {
+      try { await navigator.share({ title: 'DirectShare', text: shareText(), url: $('link').value }); return; }
+      catch (e) { if (e.name === 'AbortError') return; } // user closed the sheet
+    }
+    $('shareMenu').classList.toggle('hidden'); // no native share sheet (most desktops): show the options
+  };
+  $('shareQr').onclick = async () => {
+    const f = await qrFile(); if (!f) return;
+    if (navigator.canShare && navigator.canShare({ files: [f] })) {
+      try { await navigator.share({ files: [f], text: shareText() + ' ' + $('link').value }); return; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); // fallback: save the image
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  };
   const go = () => { const c = cleanCode($('codeIn').value); if (c) { location.hash = c; location.reload(); } };
   $('goBtn').onclick = go;
   $('codeIn').onkeydown = (e) => { if (e.key === 'Enter') go(); };
@@ -210,6 +250,8 @@ function initSender() {
       $('codeBig').textContent = code;
       $('link').value = url;
       drawQR($('qr'), url);
+      const canShareFiles = navigator.canShare && navigator.canShare({ files: [new File(['x'], 'a.png', { type: 'image/png' })] });
+      $('shareQr').textContent = canShareFiles ? 'Share QR' : 'Save QR';
       $('shareBox').classList.remove('hidden');
       $('join').classList.add('hidden');
       setStatus('Waiting for receiver…');
