@@ -89,6 +89,7 @@
   <div id="receiver" class="hidden"><div class="list" id="recvList"></div></div>
 
   <div class="status" id="status"></div>
+  <div class="status" id="diag"></div>
   <label class="bg hidden" id="bgBox"><input type="checkbox" id="bgToggle" checked> Keep running in background (screen can turn off)</label>
 </div>
 
@@ -112,10 +113,16 @@ const baseName = (p) => p.split('/').pop();
 const TURN = {
   meteredApp: '',
   meteredKey: '',
-  custom: []
+  custom: [
+    { urls: 'stun:stun.relay.metered.ca:80' },
+    { urls: 'turn:global.relay.metered.ca:80', username: 'b81996d22737f636f86e5770', credential: 'JZ4L/XsngdEeGbMd' },
+    { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: 'b81996d22737f636f86e5770', credential: 'JZ4L/XsngdEeGbMd' },
+    { urls: 'turn:global.relay.metered.ca:443', username: 'b81996d22737f636f86e5770', credential: 'JZ4L/XsngdEeGbMd' },
+    { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: 'b81996d22737f636f86e5770', credential: 'JZ4L/XsngdEeGbMd' },
+  ]
 };
 async function getPeerOpts() {
-  const servers = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, ...(window.peerjs?.util?.defaultConfig?.iceServers || []), ...TURN.custom]; // includes PeerJS's free TURN relay
+  const servers = [{ urls: 'stun:stun.l.google.com:19302' }, ...TURN.custom];
   if (TURN.meteredApp && TURN.meteredKey) {
     try {
       const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
@@ -124,7 +131,28 @@ async function getPeerOpts() {
       if (r.ok) { const j = await r.json(); servers.push(...(Array.isArray(j) ? j : j.iceServers || [])); }
     } catch { /* fall back to STUN only */ }
   }
+  checkRelay(servers); // runs in the background, only reports the result
   return { config: { iceServers: servers } };
+}
+
+// Asks for a relay-only route. If none appears, different networks will probably fail.
+function checkRelay(iceServers) {
+  const show = (t, c) => { $('diag').textContent = t; $('diag').className = 'status ' + c; };
+  const keys = TURN.custom.length || (TURN.meteredApp && TURN.meteredKey) ? 'own relay set' : 'no own relay';
+  show('Checking relay…', '');
+  let pc, done = false;
+  const end = (ok) => {
+    if (done) return; done = true;
+    try { pc && pc.close(); } catch {}
+    show(ok ? 'Relay check: working (' + keys + ')' : 'Relay check: NOT working (' + keys + '). Different networks will probably fail.', ok ? 'ok' : 'err');
+  };
+  try {
+    pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'relay' });
+    pc.onicecandidate = (e) => { if (!e.candidate) end(false); else if (e.candidate.candidate.includes(' typ relay')) end(true); };
+    pc.createDataChannel('check');
+    pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => end(false));
+    setTimeout(() => end(false), 10000);
+  } catch { end(false); }
 }
 const NET_HINT = 'Could not connect. The sender may be offline, or this network blocks direct connections (a TURN relay is needed, see NETWORK SETTINGS in the page code).';
 
