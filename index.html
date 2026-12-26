@@ -115,7 +115,7 @@ const TURN = {
   custom: []
 };
 async function getPeerOpts() {
-  const servers = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, ...TURN.custom];
+  const servers = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, ...(window.peerjs?.util?.defaultConfig?.iceServers || []), ...TURN.custom]; // includes PeerJS's free TURN relay
   if (TURN.meteredApp && TURN.meteredKey) {
     try {
       const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
