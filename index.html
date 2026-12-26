@@ -413,21 +413,32 @@ function initReceiver(room) {
 
   let cur = null; // { name, size, got, writer, parts, bar, label, btn }
   let conn = null;
-  getPeerOpts().then((opts) => {
-  const peer = new Peer(opts);
+  // Messenger, Instagram and similar in-app browsers often fail to connect
+  const inApp = /FBAN|FBAV|FB_IAB|Messenger|Instagram|Line\/|; wv\)/i.test(navigator.userAgent);
+  const openHint = inApp ? ' Open this link in Safari or Chrome (use the \u2022\u2022\u2022 menu).' : '';
+  if (inApp) setStatus('Connecting to sender\u2026' + openHint);
 
-  peer.on('open', () => {
-    conn = peer.connect(PREFIX + room, { reliable: true });
-    const timer = setTimeout(() => {
-      if (!conn.open) setStatus(NET_HINT, 'err');
-    }, 15000);
-    conn.on('open', () => { clearTimeout(timer); setStatus('Connected directly to sender.', 'ok'); });
-    conn.on('data', onData);
-    conn.on('close', () => setStatus('Sender disconnected.', 'err'));
-  });
-  peer.on('error', (e) => setStatus(e.type === 'peer-unavailable'
-    ? 'Link expired or sender is offline.' : 'Error: ' + e.type, 'err'));
-  });
+  // Starts right away, so it also covers a stuck PeerJS server
+  const timer = setTimeout(() => {
+    if (!conn || !conn.open) setStatus(NET_HINT + openHint, 'err');
+  }, 20000);
+  const fail = (msg) => { clearTimeout(timer); setStatus(msg + openHint, 'err'); };
+
+  getPeerOpts().then((opts) => {
+    const peer = new Peer(opts);
+
+    peer.on('open', () => {
+      if (conn) return; // a signaling reconnect must not start a second connection
+      conn = peer.connect(PREFIX + room, { reliable: true });
+      conn.on('open', () => { clearTimeout(timer); setStatus('Connected to sender.', 'ok'); });
+      conn.on('data', onData);
+      conn.on('close', () => fail('Sender disconnected. Reload the page to try again.'));
+      conn.on('error', () => fail('Connection failed. Reload the page to try again.'));
+    });
+
+    peer.on('error', (e) => fail(e.type === 'peer-unavailable'
+      ? 'Link expired or sender is offline.' : 'Error: ' + e.type + '.'));
+  }).catch(() => fail('Could not start the connection.'));
 
   async function onData(d) {
     if (d instanceof ArrayBuffer || ArrayBuffer.isView(d)) {
